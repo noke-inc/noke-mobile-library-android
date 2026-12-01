@@ -91,7 +91,8 @@ import com.noke.nokemobilelibrary.phonekey.models.PhoneKeyInfoResponse
  *     }
  *
  *     override suspend fun validateCurrentKey(userId: String, deviceId: String): String? {
- *         return phoneKeyManager.getPublicKey()
+ *         // Must not generate a key; return null when none exists
+ *         return phoneKeyManager.getExistingPublicKeyBase64()
  *     }
  * }
  * ```
@@ -238,6 +239,17 @@ interface PhoneKeyCoreClient {
         lockMac: String,
         phoneKeyId: Int
     ): Result<Unit>
+
+    /**
+     * Same as [generateAcl] but also carries the [deviceId] the phone key was provisioned with, so
+     * implementations can select the matching storage identity. Defaults to the three-argument overload.
+     */
+    suspend fun generateAcl(
+        userId: Int,
+        lockMac: String,
+        phoneKeyId: Int,
+        deviceId: String
+    ): Result<Unit> = generateAcl(userId, lockMac, phoneKeyId)
 
     /**
      * Generate multiple ACLs in bulk for all locks accessible to the user.

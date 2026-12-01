@@ -156,6 +156,7 @@ internal class PhoneKeyManager constructor(
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_PROVISIONED_USER_ID = "provisioned_user_id"
         private const val KEY_IS_PROVISIONED = "is_provisioned"
+        private const val KEY_PROVISIONED_PUBLIC_KEY = "provisioned_public_key"
         
         // Public constants
         const val PREF_PHONE_KEY_ID = "phone_key_id"
@@ -434,6 +435,22 @@ internal class PhoneKeyManager constructor(
         generateAndStoreKeyPair()
     }
 
+    /**
+     * Returns the Base64 X9.62 public key of an existing Keystore key, or null if none exists.
+     * Never generates a key and does not touch the in-memory key cache.
+     */
+    @Synchronized
+    fun getExistingPublicKeyBase64(): String? {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        if (!keyStore.containsAlias(keystoreAlias)) return null
+        val entry = keyStore.getEntry(keystoreAlias, null) as? KeyStore.PrivateKeyEntry ?: return null
+        val point = (entry.certificate.publicKey as ECPublicKey).w
+        val x = point.affineX.toByteArray().stripLeadingZeroes(32)
+        val y = point.affineY.toByteArray().stripLeadingZeroes(32)
+        return Base64.encodeToString(byteArrayOf(0x04) + x + y, Base64.NO_WRAP)
+    }
+
     private fun generateAndStoreKeyPair() {
         try {
             val keyPairGenerator = KeyPairGenerator.getInstance(
@@ -619,19 +636,26 @@ internal class PhoneKeyManager constructor(
      * 
      * @param keyId Phone key ID assigned by backend
      * @param userId User ID (must match this manager's userId)
+     * @param publicKey Base64 public key the backend registered; lets callers detect a replaced Keystore key.
+     *   When null, the existing fingerprint is preserved if [keyId] matches the stored key ID.
      * @throws IOException if SharedPreferences commit fails (e.g., storage full)
      */
-    fun setProvisioned(keyId: String, userId: String) {
+    fun setProvisioned(keyId: String, userId: String, publicKey: String? = null) {
         // Validate that userId matches this manager's userId
         if (this.userId != userId) {
             Log.w(TAG, "ION-2 - WARNING: Attempting to provision for userId=$userId but manager is for ${this.userId}")
         }
         synchronized(prefsLock) {
+            // Metadata-only saves (no public key) keep the fingerprint if the key ID is unchanged
+            val fingerprint = publicKey
+                ?: prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null)
+                    .takeIf { prefs.getString(KEY_PHONE_KEY_ID, null) == keyId }
             val success = prefs.edit()
                 .putBoolean(KEY_IS_PROVISIONED, true)
                 .putString(KEY_PHONE_KEY_ID, keyId)
                 .putString(KEY_PROVISIONED_USER_ID, userId)
                 .putString(KEY_PROVISIONED_AT, Instant.now().toString())
+                .putString(KEY_PROVISIONED_PUBLIC_KEY, fingerprint)
                 .commit()
             
             if (!success) {
@@ -639,6 +663,26 @@ internal class PhoneKeyManager constructor(
                 throw java.io.IOException("Failed to persist provisioning state to SharedPreferences")
             }
             Log.d(TAG, "ION-2 - Provisioning state saved for user $userId: keyId=$keyId")
+        }
+    }
+
+    /**
+     * True if the stored provisioning record belongs to [publicKey].
+     * Records written by earlier versions have no stored fingerprint; since a key replacement cannot be
+     * confirmed for them, they are adopted by backfilling the fingerprint. A stored, different fingerprint
+     * is a confirmed key replacement and returns false.
+     */
+    fun isProvisionedWithPublicKey(publicKey: String): Boolean {
+        if (!isProvisioned()) return false
+        synchronized(prefsLock) {
+            val stored = prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null)
+            if (stored == null) {
+                if (!prefs.edit().putString(KEY_PROVISIONED_PUBLIC_KEY, publicKey).commit()) {
+                    Log.w(TAG, "ION-2 - Failed to backfill provisioned public key for legacy record")
+                }
+                return true
+            }
+            return stored == publicKey
         }
     }
 
@@ -673,6 +717,7 @@ internal class PhoneKeyManager constructor(
                 .remove(KEY_PHONE_KEY_ID)
                 .remove(KEY_PROVISIONED_USER_ID)
                 .remove(KEY_PROVISIONED_AT)
+                .remove(KEY_PROVISIONED_PUBLIC_KEY)
                 .remove(KEY_EXPIRES_AT)
                 .commit()
             
@@ -704,7 +749,7 @@ internal class PhoneKeyManager constructor(
             override fun onSuccess(keyId: Int) {
                 try {
                     // Save provisioning state with user ID
-                    setProvisioned(keyId.toString(), userId)
+                    setProvisioned(keyId.toString(), userId, publicKey)
                     completion(keyId)
                 } catch (e: Exception) {
                     // Storage failure should be treated as provisioning failure

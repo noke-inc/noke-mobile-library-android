@@ -59,7 +59,8 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
 
     private val appContext = context.applicationContext
     private val mutex = Mutex()
-    private val managerCache = mutableMapOf<String, PhoneKeyManager>()
+    // phoneKeyId -> (userId, deviceId) used at provisioning; guarded by [mutex].
+    private val provisionedIdentities = mutableMapOf<Int, Pair<String, String>>()
     @Volatile private var initialized = false
 
     override val isInitialized: Boolean
@@ -105,9 +106,11 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
                 mutex.withLock {
                     val manager = manager(userId, deviceId)
 
-                    // Already provisioned in a previous session: reuse the stored id (avoids 409 Conflict).
-                    if (manager.isProvisioned()) {
+                    // Reuse the stored id (avoids 409 Conflict) only if it was registered with this exact public key;
+                    // legacy records without a stored key are adopted; a differing stored key means the Keystore key was replaced.
+                    if (manager.isProvisionedWithPublicKey(publicKey)) {
                         manager.getPhoneKeyId()?.toIntOrNull()?.let {
+                            provisionedIdentities[it] = userId to deviceId
                             return@withLock Result.success(PhoneKeyInfoResponse.success(it))
                         }
                     }
@@ -118,6 +121,7 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
                         }
                     }
                     if (phoneKeyId != null) {
+                        provisionedIdentities[phoneKeyId] = userId to deviceId
                         Result.success(PhoneKeyInfoResponse.success(phoneKeyId))
                     } else {
                         Result.failure(
@@ -136,15 +140,23 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
             }
         }
 
-    // The interface's generateAcl carries no device id, so it is resolved from the Android id here.
+    // Without a device id, fall back to the identity recorded at provisioning, then the Android id.
     override suspend fun generateAcl(userId: Int, lockMac: String, phoneKeyId: Int): Result<Unit> =
+        generateAcl(userId, lockMac, phoneKeyId, PhoneKeyAccessService.getDeviceUdid(appContext))
+
+    override suspend fun generateAcl(userId: Int, lockMac: String, phoneKeyId: Int, deviceId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             if (lockMac.isEmpty()) return@withContext Result.failure(NokeMobileLibraryError.InvalidInput("lockMac cannot be empty"))
             if (userId <= 0) return@withContext Result.failure(NokeMobileLibraryError.InvalidInput("userId must be positive"))
             if (phoneKeyId <= 0) return@withContext Result.failure(NokeMobileLibraryError.InvalidInput("phoneKeyId must be positive"))
             try {
                 mutex.withLock {
-                    val manager = manager(userId.toString(), PhoneKeyAccessService.getDeviceUdid(appContext))
+                    val identity = provisionedIdentities[phoneKeyId]
+                    val manager = if (identity != null) {
+                        manager(identity.first, identity.second)
+                    } else {
+                        manager(userId.toString(), deviceId)
+                    }
 
                     var aclException: Exception? = null
                     val success = suspendCancellableCoroutine<Boolean> { continuation ->
@@ -217,9 +229,7 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
         withContext(Dispatchers.IO) {
             try {
                 mutex.withLock {
-                    val manager = manager(userId, deviceId)
-                    manager.ensureKeys()
-                    manager.getPublicKeyBase64()
+                    manager(userId, deviceId).getExistingPublicKeyBase64()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Key validation failed for user=$userId", e)
@@ -262,16 +272,13 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
         }
     }
 
-    // prewarm() runs outside [mutex] (e.g. Application.onCreate), so the cache needs its own guard.
-    private fun manager(userId: String, deviceId: String): PhoneKeyManager =
-        synchronized(managerCache) {
-            managerCache.getOrPut("${userId}_$deviceId") {
-                val security = SecurityServiceImpl(
-                    appContext, baseUrl, authToken, { "" }, 1, 3000L, tokenScheme, extraHeaders,
-                )
-                PhoneKeyManager.getInstance(appContext, userId, deviceId, security)
-            }
-        }
+    // Uses the shared PhoneKeyManager cache (synchronized internally) so logout's clearManagerInstance and prewarm() agree.
+    private fun manager(userId: String, deviceId: String): PhoneKeyManager {
+        val security = SecurityServiceImpl(
+            appContext, baseUrl, authToken, { "" }, 1, 3000L, tokenScheme, extraHeaders,
+        )
+        return PhoneKeyManager.getInstance(appContext, userId, deviceId, security)
+    }
 
     private fun checkAcl(manager: PhoneKeyManager, lockMac: String): CachedAclStatus {
         val envelope = manager.getAclEnvelope(lockMac) ?: return CachedAclStatus.MISSING
