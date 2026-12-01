@@ -661,11 +661,23 @@ internal class PhoneKeyManager constructor(
         }
     }
 
-    /** True only if the stored provisioning record was registered with exactly [publicKey]. */
+    /**
+     * True if the stored provisioning record belongs to [publicKey].
+     * Records written by earlier versions have no stored fingerprint; since a key replacement cannot be
+     * confirmed for them, they are adopted by backfilling the fingerprint. A stored, different fingerprint
+     * is a confirmed key replacement and returns false.
+     */
     fun isProvisionedWithPublicKey(publicKey: String): Boolean {
         if (!isProvisioned()) return false
         synchronized(prefsLock) {
-            return prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null) == publicKey
+            val stored = prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null)
+            if (stored == null) {
+                if (!prefs.edit().putString(KEY_PROVISIONED_PUBLIC_KEY, publicKey).commit()) {
+                    Log.w(TAG, "ION-2 - Failed to backfill provisioned public key for legacy record")
+                }
+                return true
+            }
+            return stored == publicKey
         }
     }
 

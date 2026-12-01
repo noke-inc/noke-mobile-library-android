@@ -107,7 +107,7 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
                     val manager = manager(userId, deviceId)
 
                     // Reuse the stored id (avoids 409 Conflict) only if it was registered with this exact public key;
-                    // otherwise the Keystore key was replaced and the backend must register the new one.
+                    // legacy records without a stored key are adopted; a differing stored key means the Keystore key was replaced.
                     if (manager.isProvisionedWithPublicKey(publicKey)) {
                         manager.getPhoneKeyId()?.toIntOrNull()?.let {
                             provisionedIdentities[it] = userId to deviceId
