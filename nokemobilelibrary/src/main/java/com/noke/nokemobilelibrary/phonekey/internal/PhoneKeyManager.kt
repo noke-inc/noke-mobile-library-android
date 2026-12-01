@@ -636,7 +636,8 @@ internal class PhoneKeyManager constructor(
      * 
      * @param keyId Phone key ID assigned by backend
      * @param userId User ID (must match this manager's userId)
-     * @param publicKey Base64 public key the backend registered; lets callers detect a replaced Keystore key
+     * @param publicKey Base64 public key the backend registered; lets callers detect a replaced Keystore key.
+     *   When null, the existing fingerprint is preserved if [keyId] matches the stored key ID.
      * @throws IOException if SharedPreferences commit fails (e.g., storage full)
      */
     fun setProvisioned(keyId: String, userId: String, publicKey: String? = null) {
@@ -645,12 +646,16 @@ internal class PhoneKeyManager constructor(
             Log.w(TAG, "ION-2 - WARNING: Attempting to provision for userId=$userId but manager is for ${this.userId}")
         }
         synchronized(prefsLock) {
+            // Metadata-only saves (no public key) keep the fingerprint if the key ID is unchanged
+            val fingerprint = publicKey
+                ?: prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null)
+                    .takeIf { prefs.getString(KEY_PHONE_KEY_ID, null) == keyId }
             val success = prefs.edit()
                 .putBoolean(KEY_IS_PROVISIONED, true)
                 .putString(KEY_PHONE_KEY_ID, keyId)
                 .putString(KEY_PROVISIONED_USER_ID, userId)
                 .putString(KEY_PROVISIONED_AT, Instant.now().toString())
-                .putString(KEY_PROVISIONED_PUBLIC_KEY, publicKey)
+                .putString(KEY_PROVISIONED_PUBLIC_KEY, fingerprint)
                 .commit()
             
             if (!success) {
