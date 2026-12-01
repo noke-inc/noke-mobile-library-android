@@ -230,9 +230,7 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
         withContext(Dispatchers.IO) {
             try {
                 mutex.withLock {
-                    val manager = manager(userId, deviceId)
-                    manager.ensureKeys()
-                    manager.getPublicKeyBase64()
+                    manager(userId, deviceId).getExistingPublicKeyBase64()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Key validation failed for user=$userId", e)

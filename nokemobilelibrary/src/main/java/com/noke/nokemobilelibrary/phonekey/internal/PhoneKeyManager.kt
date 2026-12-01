@@ -435,6 +435,22 @@ internal class PhoneKeyManager constructor(
         generateAndStoreKeyPair()
     }
 
+    /**
+     * Returns the Base64 X9.62 public key of an existing Keystore key, or null if none exists.
+     * Never generates a key and does not touch the in-memory key cache.
+     */
+    @Synchronized
+    fun getExistingPublicKeyBase64(): String? {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        if (!keyStore.containsAlias(keystoreAlias)) return null
+        val entry = keyStore.getEntry(keystoreAlias, null) as? KeyStore.PrivateKeyEntry ?: return null
+        val point = (entry.certificate.publicKey as ECPublicKey).w
+        val x = point.affineX.toByteArray().stripLeadingZeroes(32)
+        val y = point.affineY.toByteArray().stripLeadingZeroes(32)
+        return Base64.encodeToString(byteArrayOf(0x04) + x + y, Base64.NO_WRAP)
+    }
+
     private fun generateAndStoreKeyPair() {
         try {
             val keyPairGenerator = KeyPairGenerator.getInstance(

@@ -427,7 +427,8 @@ class MyPhoneKeyCoreClient(
 
     override suspend fun validateCurrentKey(userId: String, deviceId: String): String? {
         return runCatching {
-            getManager(userId, deviceId).getPublicKeyBase64()
+            // Non-generating lookup: returns null when no key exists (key creation belongs to initialize)
+            getManager(userId, deviceId).getExistingPublicKeyBase64()
         }.getOrNull()
     }
 }

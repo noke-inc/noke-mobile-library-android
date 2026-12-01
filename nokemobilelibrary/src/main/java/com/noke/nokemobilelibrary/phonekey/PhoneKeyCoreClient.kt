@@ -91,7 +91,8 @@ import com.noke.nokemobilelibrary.phonekey.models.PhoneKeyInfoResponse
  *     }
  *
  *     override suspend fun validateCurrentKey(userId: String, deviceId: String): String? {
- *         return phoneKeyManager.getPublicKey()
+ *         // Must not generate a key; return null when none exists
+ *         return phoneKeyManager.getExistingPublicKeyBase64()
  *     }
  * }
  * ```
