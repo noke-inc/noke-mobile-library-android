@@ -16,6 +16,7 @@ The library chooses the path per lock: `noke.getEncryptionType()` is `NokeEncryp
 
 ### 2.1 Requirements
 - **`minSdkVersion 21`**, `compileSdkVersion`/`targetSdkVersion 34`, **Java 17**, Kotlin 1.8.x. (The previous release was minSdk 19 / compileSdk 28.)
+- **ION 2 requires Android 6.0 (API 23+) at runtime.** Phone Key initialization uses `KeyGenParameterSpec.Builder` (API 23) with no fallback. Apps can install on API 21–22, but an app that keeps `minSdkVersion 21` must gate the whole ION 2 / Phone Key flow with `Build.VERSION.SDK_INT >= Build.VERSION_CODES.M`.
 - New dependencies, resolved automatically by Gradle: Kotlin stdlib and coroutines, OkHttp, `androidx.security:security-crypto`, Tink, ThreeTenABP, AndroidX AppCompat.
 - Library coordinates: `com.noke.nokemobilelibrary:noke-mobile-library:0.10.1`.
 - Bluetooth permissions as before (`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` on Android 12+).
@@ -62,8 +63,8 @@ PhoneKeyAccessService.setSharedClient(client, applicationContext)
 
 If your backend is entirely different, implement the `PhoneKeyCoreClient` interface yourself (`initialize`, `isInitialized`, `provisionPhoneKey`, `generateAcl`, `generateBulkAcls`, `validateCurrentKey`); see `TEMPLATE_PhoneKeyCoreClient.kt` (repo root).
 
-### 3.2 Choose a stable `deviceId`
-Use **one** identifier for the device and the **same value** for provisioning and for every unlock. `PhoneKeyAccessService.getDeviceUdid(context)` returns `Settings.Secure.ANDROID_ID`. It is part of what the phone signs; if it changes, the existing key stops working.
+### 3.2 Use the Android ID as `deviceId`
+The `deviceId` **must be the Android ID** (`Settings.Secure.ANDROID_ID`), which `PhoneKeyAccessService.getDeviceUdid(context)` returns. `NokeDeviceManagerService` resolves it internally during unlock and accepts no custom device id, so provisioning with any other identifier creates separate keys and storage, and `signingOfflineUnlock()` will not find that provisioning or its ACLs. Always pass `getDeviceUdid(context)` for provisioning and ACL calls. It is part of what the phone signs; if it changes, the existing key stops working.
 
 ### 3.3 Store the signed-in user and API key for the library
 `NokeDeviceManagerService` reads the user from the `SharedPreferences` file `nokeAPILibaryFile` (`MODE_PRIVATE`), key **`user_uuid`**. It must equal the `userId` used when provisioning, otherwise the unlock fails with `ERROR_SIGNING` ("No user logged in"). The `email`, `companyId` and `siteId` keys in the same file are used only for the automatic ACL refetch.
@@ -79,10 +80,14 @@ val service = PhoneKeyAccessService.getInstance()
 val udid = PhoneKeyAccessService.getDeviceUdid(context)
 
 service.initialize(userId, udid).getOrThrow()                     // key pair in Android Keystore
-if (!service.isProvisioned(userId, udid).getOrDefault(false)) {
-    val info = service.provisionPhoneKey(userId, udid).getOrThrow()
-    service.generateBulkAcls(info.keyId!!, userId, udid)           // all the user's locks, cached encrypted
+val phoneKeyId: Int = if (service.isProvisioned(userId, udid).getOrDefault(false)) {
+    service.getPhoneKeyId(userId, udid).getOrThrow()               // stored id of the existing provisioning
+} else {
+    service.provisionPhoneKey(userId, udid).getOrThrow().keyId!!
 }
+// Always fetch ACLs (outside the guard): logout cleanup removes ACLs but keeps provisioning metadata
+val bulk = service.generateBulkAcls(phoneKeyId, userId, udid).getOrThrow()   // all the user's locks, cached encrypted
+check(!bulk.isFailure) { "ACL fetch failed" }                  // also inspect bulk.hasPartialSuccess
 
 // One lock (fallback when no valid cached ACL exists)
 service.generateAcl(numericUserId, lockMac, phoneKeyId, udid)
@@ -136,7 +141,8 @@ Library-level (Phone Key) errors are the sealed class `NokeMobileLibraryError`; 
 - [ ] Listener extends `NokeServiceListenerAdapter` (or implements the new methods).
 - [ ] Error-code comparisons use the `NokeMobileError` constants (`ERROR_CONNECTION_TIMEOUT` value changed).
 - [ ] `DefaultPhoneKeyCoreClient` (or your own `PhoneKeyCoreClient`) registered with `PhoneKeyAccessService.setSharedClient`.
-- [ ] Stable `deviceId` used for provisioning and every unlock.
+- [ ] Android ID (`getDeviceUdid`) used as `deviceId` for provisioning and ACL calls.
+- [ ] ION 2 / Phone Key flow gated to API 23+ if `minSdkVersion` is 21.
 - [ ] `user_uuid` stored in `nokeAPILibaryFile`; API key set with `setPhoneKeyApiKey`.
 - [ ] Phone key provisioned and ACLs fetched; cache cleared on logout / user change.
 - [ ] ION 2 locks unlocked with `signingOfflineUnlock()` after `onNokeConnected`.
