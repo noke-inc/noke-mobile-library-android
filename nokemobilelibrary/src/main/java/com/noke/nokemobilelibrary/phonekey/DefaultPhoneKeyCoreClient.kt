@@ -59,7 +59,6 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
 
     private val appContext = context.applicationContext
     private val mutex = Mutex()
-    private val managerCache = mutableMapOf<String, PhoneKeyManager>()
     // phoneKeyId -> (userId, deviceId) used at provisioning; guarded by [mutex].
     private val provisionedIdentities = mutableMapOf<Int, Pair<String, String>>()
     @Volatile private var initialized = false
@@ -273,16 +272,13 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
         }
     }
 
-    // prewarm() runs outside [mutex] (e.g. Application.onCreate), so the cache needs its own guard.
-    private fun manager(userId: String, deviceId: String): PhoneKeyManager =
-        synchronized(managerCache) {
-            managerCache.getOrPut("${userId}_$deviceId") {
-                val security = SecurityServiceImpl(
-                    appContext, baseUrl, authToken, { "" }, 1, 3000L, tokenScheme, extraHeaders,
-                )
-                PhoneKeyManager.getInstance(appContext, userId, deviceId, security)
-            }
-        }
+    // Uses the shared PhoneKeyManager cache (synchronized internally) so logout's clearManagerInstance and prewarm() agree.
+    private fun manager(userId: String, deviceId: String): PhoneKeyManager {
+        val security = SecurityServiceImpl(
+            appContext, baseUrl, authToken, { "" }, 1, 3000L, tokenScheme, extraHeaders,
+        )
+        return PhoneKeyManager.getInstance(appContext, userId, deviceId, security)
+    }
 
     private fun checkAcl(manager: PhoneKeyManager, lockMac: String): CachedAclStatus {
         val envelope = manager.getAclEnvelope(lockMac) ?: return CachedAclStatus.MISSING
