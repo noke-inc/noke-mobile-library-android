@@ -240,6 +240,17 @@ interface PhoneKeyCoreClient {
     ): Result<Unit>
 
     /**
+     * Same as [generateAcl] but also carries the [deviceId] the phone key was provisioned with, so
+     * implementations can select the matching storage identity. Defaults to the three-argument overload.
+     */
+    suspend fun generateAcl(
+        userId: Int,
+        lockMac: String,
+        phoneKeyId: Int,
+        deviceId: String
+    ): Result<Unit> = generateAcl(userId, lockMac, phoneKeyId)
+
+    /**
      * Generate multiple ACLs in bulk for all locks accessible to the user.
      *
      * This is the **preferred method** for ACL fetching:

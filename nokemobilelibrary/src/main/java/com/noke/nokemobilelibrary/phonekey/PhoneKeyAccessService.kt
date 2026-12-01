@@ -511,7 +511,6 @@ class PhoneKeyAccessService private constructor(
      * )
      * ```
      */
-    @Suppress("UNUSED_PARAMETER")
     suspend fun generateAcl(
         userId: Int,
         lockMac: String,
@@ -522,7 +521,7 @@ class PhoneKeyAccessService private constructor(
             ?: return Result.failure(NokeMobileLibraryError.NotInitialized)
         
         return try {
-            currentClient.generateAcl(userId, lockMac, phoneKeyId)
+            currentClient.generateAcl(userId, lockMac, phoneKeyId, udid)
         } catch (e: Exception) {
             Log.e(TAG, "ACL generation failed", e)
             Result.failure(
