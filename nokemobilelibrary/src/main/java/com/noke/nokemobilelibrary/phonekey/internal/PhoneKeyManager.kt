@@ -156,6 +156,7 @@ internal class PhoneKeyManager constructor(
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_PROVISIONED_USER_ID = "provisioned_user_id"
         private const val KEY_IS_PROVISIONED = "is_provisioned"
+        private const val KEY_PROVISIONED_PUBLIC_KEY = "provisioned_public_key"
         
         // Public constants
         const val PREF_PHONE_KEY_ID = "phone_key_id"
@@ -619,9 +620,10 @@ internal class PhoneKeyManager constructor(
      * 
      * @param keyId Phone key ID assigned by backend
      * @param userId User ID (must match this manager's userId)
+     * @param publicKey Base64 public key the backend registered; lets callers detect a replaced Keystore key
      * @throws IOException if SharedPreferences commit fails (e.g., storage full)
      */
-    fun setProvisioned(keyId: String, userId: String) {
+    fun setProvisioned(keyId: String, userId: String, publicKey: String? = null) {
         // Validate that userId matches this manager's userId
         if (this.userId != userId) {
             Log.w(TAG, "ION-2 - WARNING: Attempting to provision for userId=$userId but manager is for ${this.userId}")
@@ -632,6 +634,7 @@ internal class PhoneKeyManager constructor(
                 .putString(KEY_PHONE_KEY_ID, keyId)
                 .putString(KEY_PROVISIONED_USER_ID, userId)
                 .putString(KEY_PROVISIONED_AT, Instant.now().toString())
+                .putString(KEY_PROVISIONED_PUBLIC_KEY, publicKey)
                 .commit()
             
             if (!success) {
@@ -639,6 +642,14 @@ internal class PhoneKeyManager constructor(
                 throw java.io.IOException("Failed to persist provisioning state to SharedPreferences")
             }
             Log.d(TAG, "ION-2 - Provisioning state saved for user $userId: keyId=$keyId")
+        }
+    }
+
+    /** True only if the stored provisioning record was registered with exactly [publicKey]. */
+    fun isProvisionedWithPublicKey(publicKey: String): Boolean {
+        if (!isProvisioned()) return false
+        synchronized(prefsLock) {
+            return prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null) == publicKey
         }
     }
 
@@ -673,6 +684,7 @@ internal class PhoneKeyManager constructor(
                 .remove(KEY_PHONE_KEY_ID)
                 .remove(KEY_PROVISIONED_USER_ID)
                 .remove(KEY_PROVISIONED_AT)
+                .remove(KEY_PROVISIONED_PUBLIC_KEY)
                 .remove(KEY_EXPIRES_AT)
                 .commit()
             
@@ -704,7 +716,7 @@ internal class PhoneKeyManager constructor(
             override fun onSuccess(keyId: Int) {
                 try {
                     // Save provisioning state with user ID
-                    setProvisioned(keyId.toString(), userId)
+                    setProvisioned(keyId.toString(), userId, publicKey)
                     completion(keyId)
                 } catch (e: Exception) {
                     // Storage failure should be treated as provisioning failure

@@ -105,8 +105,9 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
                 mutex.withLock {
                     val manager = manager(userId, deviceId)
 
-                    // Already provisioned in a previous session: reuse the stored id (avoids 409 Conflict).
-                    if (manager.isProvisioned()) {
+                    // Reuse the stored id (avoids 409 Conflict) only if it was registered with this exact public key;
+                    // otherwise the Keystore key was replaced and the backend must register the new one.
+                    if (manager.isProvisionedWithPublicKey(publicKey)) {
                         manager.getPhoneKeyId()?.toIntOrNull()?.let {
                             return@withLock Result.success(PhoneKeyInfoResponse.success(it))
                         }

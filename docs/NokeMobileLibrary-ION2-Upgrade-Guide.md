@@ -123,7 +123,7 @@ ION 2 failures arrive in `NokeServiceListener.onError(noke, NokeMobileError.ERRO
 | `ACL_REJECTED`, `INVALID_ACL_SIGNATURE`, `ACL_TIME_INVALID` | ACL expired, invalid or rejected | The library already refetches once and retries; if the error still arrives, call `generateAcl` and retry |
 | `OUT_OF_SCHEDULE` | Schedule forbids access now | Show the message |
 | `UNLOCK_OVERLOCKED` | Unit in overlock, payment required | Show the message |
-| `COMMAND_SIGNATURE_FAILED` / `CMDSIG_VERIFY_FAIL` | Phone signature rejected (often a `deviceId` or key mismatch) | Re-provision the key; check the `deviceId` |
+| `COMMAND_SIGNATURE_FAILED` / `CMDSIG_VERIFY_FAIL` | Phone signature rejected (often a `deviceId` or key mismatch) | Call `provisionPhoneKey` again (even if `isProvisioned` is true); it re-registers the key when the stored record was made with a different one. Check the `deviceId` |
 | `TIME_OFFSET_ERROR` | Clock mismatch | Ask the user to check date/time settings |
 | `REQUIRES_EMERGENCY_UNLOCK` / `REQUIRES_OVERRIDE_UNLOCK` | Unlock options require a fallback | Use your fallback flow |
 | `CHARACTERISTIC_NOT_FOUND`, `PERIPHERAL_NOT_FOUND` | BLE problem | Retry the connection |
