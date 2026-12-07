@@ -3,6 +3,7 @@ package com.noke.nokemobilelibrary.phonekey
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.noke.nokemobilelibrary.phonekey.internal.AclElapsedTime
 import com.noke.nokemobilelibrary.phonekey.internal.PhoneKeyManager
 import com.noke.nokemobilelibrary.phonekey.internal.SecurityServiceImpl
 import com.noke.nokemobilelibrary.phonekey.models.BulkAclResult
@@ -282,8 +283,10 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
 
     private fun checkAcl(manager: PhoneKeyManager, lockMac: String): CachedAclStatus {
         val envelope = manager.getAclEnvelope(lockMac) ?: return CachedAclStatus.MISSING
-        val now = System.currentTimeMillis() / 1000
-        if (envelope.acl.expiresAt <= now) return CachedAclStatus.EXPIRED
+        // Same elapsed-time rule as the library's ACL validity checks; wall-clock changes must not matter.
+        val validForSeconds = envelope.acl.expiresAt - envelope.acl.issuedAt
+        val isExpired = AclElapsedTime.secondsSinceStored(envelope.storedElapsedRealtimeMs, envelope.storedAt) >= validForSeconds
+        if (isExpired) return CachedAclStatus.EXPIRED
 
         return try {
             // Layout of PhoneKeyAcl.toBytes(): trackingId, mac, issuedAt, expiresAt, schedule, X9.62 key, permissions.
@@ -291,7 +294,7 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
             buf.int
             val mac = ByteArray(buf.get().toInt() and 0xFF).also { buf.get(it) }
             buf.long
-            val expiresAt = buf.long
+            buf.long
             buf.get(ByteArray(buf.short.toInt() and 0xFFFF))
             val aclKey = ByteArray(X962_UNCOMPRESSED_KEY_SIZE).also { buf.get(it) }
             buf.int
@@ -301,7 +304,6 @@ class DefaultPhoneKeyCoreClient @JvmOverloads constructor(
                 String(mac, StandardCharsets.UTF_8).equals(lockMac, ignoreCase = true)
             when {
                 !parsedCleanly -> CachedAclStatus.UNVERIFIABLE
-                expiresAt <= now -> CachedAclStatus.EXPIRED
                 MessageDigest.isEqual(Base64.decode(manager.getPublicKeyBase64(), Base64.NO_WRAP), aclKey) -> CachedAclStatus.VALID
                 else -> CachedAclStatus.KEY_MISMATCH
             }

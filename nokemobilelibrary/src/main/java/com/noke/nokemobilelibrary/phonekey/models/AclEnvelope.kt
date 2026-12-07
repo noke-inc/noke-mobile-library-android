@@ -1,5 +1,7 @@
 package com.noke.nokemobilelibrary.phonekey.models
 
+import android.os.SystemClock
+
 /**
  * Envelope containing an ACL with signature and metadata for verification.
  *
@@ -46,6 +48,7 @@ package com.noke.nokemobilelibrary.phonekey.models
  * @property aclSignature Base64-encoded ECDSA signature for tamper prevention
  * @property aclBinary Base64-encoded binary representation of the ACL
  * @property storedAt Unix epoch milliseconds when this envelope was stored locally
+ * @property storedElapsedRealtimeMs `SystemClock.elapsedRealtime()` at storage time; validity is measured against it so wall-clock changes cannot extend an ACL
  *
  * @see PhoneKeyAcl
  * @see BulkAclEnvelope
@@ -54,5 +57,6 @@ data class AclEnvelope(
     val acl: PhoneKeyAcl,
     val aclSignature: String,
     val aclBinary: String,
-    val storedAt: Long = System.currentTimeMillis()
+    val storedAt: Long = System.currentTimeMillis(),
+    val storedElapsedRealtimeMs: Long = SystemClock.elapsedRealtime()
 )

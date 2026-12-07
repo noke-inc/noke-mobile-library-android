@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.noke.nokemobilelibrary.phonekey.models.PhoneKeyInfoResponse
 import com.noke.nokemobilelibrary.phonekey.internal.PhoneKeyManager
+import com.noke.nokemobilelibrary.phonekey.internal.EcSignatureFormat
 import com.noke.nokemobilelibrary.phonekey.models.BulkAclEnvelope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -367,7 +368,7 @@ class PhoneKeyFacade private constructor(
      * 
      * Validation includes:
      * - ACL exists in cache
-     * - ACL has not expired (expiresAt > current time)
+     * - ACL has not expired (issuedAt-to-expiresAt window not elapsed since storage, monotonic clock)
      * - ACL has required UNLOCK permission (for full ACLs)
      *
      * @param userId User identifier
@@ -455,6 +456,27 @@ class PhoneKeyFacade private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "clearAll - Failed for user=$userId: ${e.message}", e)
             throw e
+        }
+    }
+
+    /**
+     * Sign [data] with the device's Android Keystore P-256 phone key for the NFC unlock command protocol.
+     *
+     * Uses the same key as BLE signing. The result is the raw 64-byte R||S form required by the lock
+     * firmware (not DER). The key must already be provisioned via [ensureProvisioned].
+     *
+     * @param data Bytes to sign (typically the unsigned unlock command payload).
+     * @return [Result.success] with a 64-byte raw R||S signature, or [Result.failure] with the cause.
+     */
+    suspend fun signForNfcUnlock(data: ByteArray): Result<ByteArray> = mutex.withLock {
+        val manager = currentManager ?: return@withLock Result.failure(
+            IllegalStateException("PhoneKeyFacade not initialised - call ensureProvisioned() first")
+        )
+        try {
+            Result.success(EcSignatureFormat.derToRaw(manager.sign(data)))
+        } catch (e: Exception) {
+            Log.e(TAG, "signForNfcUnlock - Signing failed: ${e.message}")
+            Result.failure(e)
         }
     }
 }

@@ -30,6 +30,10 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
 
 // Force Java 17 toolchain

@@ -60,6 +60,37 @@ We've created comprehensive documentation for Phone Key implementation:
 
 ---
 
+## INFINITE (3A) Locks and NFC Unlock
+
+INFINITE locks (hardware `3A`) use the same Phone Key signing flow as ION-2 over BLE
+(`NokeDevice.isInfinite()` / `isSigningDevice()`), and can also be unlocked by tapping the phone
+using `NfcUnlockService`. The host app owns NFC dispatch (foreground dispatch, reader mode or an
+intent filter) and passes the discovered `Tag` to the SDK. The SDK manifest declares the `NFC`
+permission and an optional `android.hardware.nfc` feature.
+
+Prerequisites: `PhoneKeyAccessService.setSharedClient(...)` has been called and the user's phone key is provisioned.
+
+```kotlin
+val nfc = NfcUnlockService.getInstance(context)
+
+if (!nfc.isNfcSupported() || !nfc.isNfcEnabled()) return
+
+// Optional: download the ACL ahead of time so the tap works offline
+nfc.prefetchAcl(userId, deviceId, lockMac)
+
+// In your NFC callback
+val scan = nfc.identifyLock(tag)                       // NfcScanResult.DeviceFound(device.macAddress)
+when (val result = nfc.unlock(tag, userId, deviceId) { state -> /* progress */ }) {
+    is NfcUnlockResult.Success -> { /* unlocked */ }
+    is NfcUnlockResult.Failure -> { /* result.error: NfcUnlockError */ }
+}
+```
+
+`nfc.unlockFlow(tag, userId, deviceId)` provides the same progress as a `Flow<NfcUnlockState>`.
+`unlock` never throws (other than coroutine cancellation); all failures are returned as `NfcUnlockResult.Failure`.
+
+---
+
 ## Legacy BLE Support (Original Noke Locks)
 
 The sections below describe the **legacy BLE API** for original Noke devices. For ION-2 locks, use the **Phone Key API** documented above.
