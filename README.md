@@ -70,24 +70,29 @@ permission and an optional `android.hardware.nfc` feature.
 
 Prerequisites: `PhoneKeyAccessService.setSharedClient(...)` has been called and the user's phone key is provisioned.
 
+Like the BLE unlock API, the SDK resolves the user and device internally: the user id the host app stores under
+`user_uuid` in the SDK's shared preferences (the same value BLE uses) and `PhoneKeyAccessService.getDeviceUdid(context)`.
+No user or device id is passed.
+
 ```kotlin
 val nfc = NfcUnlockService.getInstance(context)
 
 if (!nfc.isNfcSupported() || !nfc.isNfcEnabled()) return
 
 // Optional: download the ACL ahead of time so the tap works offline
-nfc.prefetchAcl(userId, deviceId, lockMac)
+nfc.prefetchAcl(lockMac = lockMac)
 
 // In your NFC callback
 val scan = nfc.identifyLock(tag)                       // NfcScanResult.DeviceFound(device.macAddress)
-when (val result = nfc.unlock(tag, userId, deviceId) { state -> /* progress */ }) {
+when (val result = nfc.unlock(tag) { state -> /* progress */ }) {
     is NfcUnlockResult.Success -> { /* unlocked */ }
     is NfcUnlockResult.Failure -> { /* result.error: NfcUnlockError */ }
 }
 ```
 
-`nfc.unlockFlow(tag, userId, deviceId)` provides the same progress as a `Flow<NfcUnlockState>`.
+`nfc.unlockFlow(tag)` provides the same progress as a `Flow<NfcUnlockState>`.
 `unlock` never throws (other than coroutine cancellation); all failures are returned as `NfcUnlockResult.Failure`.
+If no user is stored under `user_uuid`, `unlock` returns `NfcUnlockError.Unknown`, and `prefetchAcl` does nothing.
 
 ---
 

@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
  * ```kotlin
  * val nfc = NfcUnlockService.getInstance(context)
  * val lockMac = (nfc.identifyLock(tag) as? NfcScanResult.DeviceFound)?.device?.macAddress
- * val result = nfc.unlock(tag, userId, deviceId)
+ * val result = nfc.unlock(tag)
  * ```
  *
  * Prerequisites: [PhoneKeyAccessService.setSharedClient] has been called and the user's phone key
@@ -40,8 +40,16 @@ import kotlinx.coroutines.withContext
 class NfcUnlockService private constructor(private val context: Context) {
 
     private val parser = LockNdefParser(NdefRecordDecoder())
+    private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val orchestrator by lazy {
         NfcUnlockOrchestrator(PhoneKeyFacade.getInstance(context), NfcCommandSigner(PhoneKeyFacade.getInstance(context)))
+    }
+
+    /** Resolves the ids the same way as the BLE unlock path; null when no user is logged in. */
+    private fun resolveIdentity(): NfcUnlockIdentity? {
+        val userId = prefs.getString(PREF_USER_UUID, null)?.takeIf { it.isNotBlank() } ?: return null
+        val deviceId = runCatching { PhoneKeyAccessService.getDeviceUdid(context) }.getOrNull() ?: return null
+        return NfcUnlockIdentity(userId, deviceId)
     }
 
     /** True when the device has NFC hardware. */
@@ -73,19 +81,19 @@ class NfcUnlockService private constructor(private val context: Context) {
     /**
      * Unlocks the lock behind [tag].
      *
-     * @param userId SDK user id (numeric string, as used for phone key provisioning)
-     * @param deviceId device identifier used when provisioning ([PhoneKeyAccessService.getDeviceUdid])
      * @param lockMac lock MAC; resolved from the tag's NDEF data when null
      * @param onState optional progress callback, invoked on the calling coroutine's context
+     * @return [NfcUnlockResult.Failure] with [NfcUnlockError.Unknown] when no user is logged in
      */
     suspend fun unlock(
         tag: Tag,
-        userId: String,
-        deviceId: String,
         lockMac: String? = null,
         onState: (NfcUnlockState) -> Unit = {}
     ): NfcUnlockResult {
         if (!isNfcSupported()) return NfcUnlockResult.Failure(NfcUnlockError.NfcHardwareUnavailable, lockMac)
+
+        val identity = resolveIdentity()
+            ?: return NfcUnlockResult.Failure(NfcUnlockError.Unknown("No user available for NFC unlock"), lockMac)
 
         val mac = lockMac ?: (identifyLock(tag) as? NfcScanResult.DeviceFound)?.device?.macAddress
             ?: return NfcUnlockResult.Failure(NfcUnlockError.MacMismatch, null)
@@ -99,7 +107,7 @@ class NfcUnlockService private constructor(private val context: Context) {
                 return@withContext NfcUnlockResult.Failure(NfcUnlockError.TagLost, mac)
             }
             try {
-                orchestrator.unlock(nfcV, mac, userId, deviceId, onState)
+                orchestrator.unlock(nfcV, mac, identity.userId, identity.deviceId, onState)
             } finally {
                 runCatching { nfcV.close() }
             }
@@ -107,18 +115,26 @@ class NfcUnlockService private constructor(private val context: Context) {
     }
 
     /** Flow variant of [unlock]: emits progress states, ending with Success, Error or TagLost. */
-    fun unlockFlow(tag: Tag, userId: String, deviceId: String, lockMac: String? = null): Flow<NfcUnlockState> =
+    fun unlockFlow(tag: Tag, lockMac: String? = null): Flow<NfcUnlockState> =
         channelFlow {
-            unlock(tag, userId, deviceId, lockMac) { trySend(it) }
+            unlock(tag, lockMac) { trySend(it) }
         }
 
-    /** Downloads the lock's ACL ahead of time so a later tap can unlock without network access. */
-    suspend fun prefetchAcl(userId: String, deviceId: String, lockMac: String) {
-        orchestrator.prefetchAcl(userId, deviceId, lockMac)
+    /**
+     * Downloads the lock's ACL ahead of time so a later tap can unlock without network access.
+     * Best-effort: does nothing when no user is logged in.
+     */
+    suspend fun prefetchAcl(lockMac: String) {
+        val identity = resolveIdentity() ?: return
+        orchestrator.prefetchAcl(identity.userId, identity.deviceId, lockMac)
     }
 
     companion object {
         private const val TAG = "NfcUnlockService"
+
+        // Must match NokeDefines.PREFS_NAME and NokeDeviceManagerService's PREF_USER_UUID, where BLE stores the logged-in user.
+        private const val PREFS_NAME = "nokeAPILibaryFile"
+        private const val PREF_USER_UUID = "user_uuid"
 
         @Volatile
         private var instance: NfcUnlockService? = null
@@ -130,3 +146,5 @@ class NfcUnlockService private constructor(private val context: Context) {
             }
     }
 }
+
+private data class NfcUnlockIdentity(val userId: String, val deviceId: String)
