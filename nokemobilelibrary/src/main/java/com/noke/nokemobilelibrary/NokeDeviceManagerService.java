@@ -1102,10 +1102,10 @@ public class NokeDeviceManagerService extends Service {
         return true;
     }
 
-    /** True for ION-2 signing devices; false if the hardware version is unavailable. */
+    /** True for signing devices (ION-2, INFINITE); false if the hardware version is unavailable. */
     private boolean isSigningDevice(NokeDevice noke) {
         try {
-            return noke != null && noke.isNokeIon2();
+            return noke != null && noke.isSigningDevice();
         } catch (Exception e) {
             return false;
         }

@@ -156,6 +156,8 @@ internal class PhoneKeyManager constructor(
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_PROVISIONED_USER_ID = "provisioned_user_id"
         private const val KEY_IS_PROVISIONED = "is_provisioned"
+        private const val KEY_ACL_STORED_ELAPSED_REALTIME_MS = "storedElapsedRealtimeMs"
+        private const val KEY_PROVISIONED_PUBLIC_KEY = "provisioned_public_key"
         
         // Public constants
         const val PREF_PHONE_KEY_ID = "phone_key_id"
@@ -434,6 +436,22 @@ internal class PhoneKeyManager constructor(
         generateAndStoreKeyPair()
     }
 
+    /**
+     * Returns the Base64 X9.62 public key of an existing Keystore key, or null if none exists.
+     * Never generates a key and does not touch the in-memory key cache.
+     */
+    @Synchronized
+    fun getExistingPublicKeyBase64(): String? {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        if (!keyStore.containsAlias(keystoreAlias)) return null
+        val entry = keyStore.getEntry(keystoreAlias, null) as? KeyStore.PrivateKeyEntry ?: return null
+        val point = (entry.certificate.publicKey as ECPublicKey).w
+        val x = point.affineX.toByteArray().stripLeadingZeroes(32)
+        val y = point.affineY.toByteArray().stripLeadingZeroes(32)
+        return Base64.encodeToString(byteArrayOf(0x04) + x + y, Base64.NO_WRAP)
+    }
+
     private fun generateAndStoreKeyPair() {
         try {
             val keyPairGenerator = KeyPairGenerator.getInstance(
@@ -619,19 +637,26 @@ internal class PhoneKeyManager constructor(
      * 
      * @param keyId Phone key ID assigned by backend
      * @param userId User ID (must match this manager's userId)
+     * @param publicKey Base64 public key the backend registered; lets callers detect a replaced Keystore key.
+     *   When null, the existing fingerprint is preserved if [keyId] matches the stored key ID.
      * @throws IOException if SharedPreferences commit fails (e.g., storage full)
      */
-    fun setProvisioned(keyId: String, userId: String) {
+    fun setProvisioned(keyId: String, userId: String, publicKey: String? = null) {
         // Validate that userId matches this manager's userId
         if (this.userId != userId) {
             Log.w(TAG, "ION-2 - WARNING: Attempting to provision for userId=$userId but manager is for ${this.userId}")
         }
         synchronized(prefsLock) {
+            // Metadata-only saves (no public key) keep the fingerprint if the key ID is unchanged
+            val fingerprint = publicKey
+                ?: prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null)
+                    .takeIf { prefs.getString(KEY_PHONE_KEY_ID, null) == keyId }
             val success = prefs.edit()
                 .putBoolean(KEY_IS_PROVISIONED, true)
                 .putString(KEY_PHONE_KEY_ID, keyId)
                 .putString(KEY_PROVISIONED_USER_ID, userId)
                 .putString(KEY_PROVISIONED_AT, Instant.now().toString())
+                .putString(KEY_PROVISIONED_PUBLIC_KEY, fingerprint)
                 .commit()
             
             if (!success) {
@@ -639,6 +664,26 @@ internal class PhoneKeyManager constructor(
                 throw java.io.IOException("Failed to persist provisioning state to SharedPreferences")
             }
             Log.d(TAG, "ION-2 - Provisioning state saved for user $userId: keyId=$keyId")
+        }
+    }
+
+    /**
+     * True if the stored provisioning record belongs to [publicKey].
+     * Records written by earlier versions have no stored fingerprint; since a key replacement cannot be
+     * confirmed for them, they are adopted by backfilling the fingerprint. A stored, different fingerprint
+     * is a confirmed key replacement and returns false.
+     */
+    fun isProvisionedWithPublicKey(publicKey: String): Boolean {
+        if (!isProvisioned()) return false
+        synchronized(prefsLock) {
+            val stored = prefs.getString(KEY_PROVISIONED_PUBLIC_KEY, null)
+            if (stored == null) {
+                if (!prefs.edit().putString(KEY_PROVISIONED_PUBLIC_KEY, publicKey).commit()) {
+                    Log.w(TAG, "ION-2 - Failed to backfill provisioned public key for legacy record")
+                }
+                return true
+            }
+            return stored == publicKey
         }
     }
 
@@ -673,6 +718,7 @@ internal class PhoneKeyManager constructor(
                 .remove(KEY_PHONE_KEY_ID)
                 .remove(KEY_PROVISIONED_USER_ID)
                 .remove(KEY_PROVISIONED_AT)
+                .remove(KEY_PROVISIONED_PUBLIC_KEY)
                 .remove(KEY_EXPIRES_AT)
                 .commit()
             
@@ -704,7 +750,7 @@ internal class PhoneKeyManager constructor(
             override fun onSuccess(keyId: Int) {
                 try {
                     // Save provisioning state with user ID
-                    setProvisioned(keyId.toString(), userId)
+                    setProvisioned(keyId.toString(), userId, publicKey)
                     completion(keyId)
                 } catch (e: Exception) {
                     // Storage failure should be treated as provisioning failure
@@ -998,6 +1044,7 @@ internal class PhoneKeyManager constructor(
             put("aclSignature", envelope.aclSignature)
             put("aclBinary", envelope.aclBinary)
             put("storedAt", envelope.storedAt)
+            put(KEY_ACL_STORED_ELAPSED_REALTIME_MS, envelope.storedElapsedRealtimeMs)
         }
 
         synchronized(prefsLock) {
@@ -1043,6 +1090,7 @@ internal class PhoneKeyManager constructor(
             put("issuedAt", bulkAcl.issuedAt)
             put("expiresAt", bulkAcl.expiresAt)
             put("storedAt", bulkAcl.storedAt)
+            put(KEY_ACL_STORED_ELAPSED_REALTIME_MS, bulkAcl.storedElapsedRealtimeMs)
             put("isBulkAcl", true) // Flag to distinguish bulk vs full ACL
         }
 
@@ -1062,11 +1110,19 @@ internal class PhoneKeyManager constructor(
     }
 
     /**
-     * Retrieve bulk ACL envelope (simplified format).
-     * Returns null if not found or if stored ACL is full format (not bulk).
-     * 
+     * Retrieve an ACL envelope as a [BulkAclEnvelope].
+     *
+     * Handles both storage formats transparently:
+     * - Bulk ACL (isBulkAcl=true): fields are at the top level.
+     * - Full ACL (isBulkAcl=false): issuedAt/expiresAt/lockMac are nested inside "acl".
+     *
+     * Returning full ACLs as a [BulkAclEnvelope] lets the NFC unlock flow reuse an ACL that was
+     * already downloaded by the BLE flow, avoiding a redundant backend round-trip.
+     * Records stored before [BulkAclEnvelope.storedElapsedRealtimeMs] was persisted get a value
+     * derived from their wall-clock `storedAt`.
+     *
      * @param lockMac MAC address of the lock
-     * @return BulkAclEnvelope or null if not found/not bulk format
+     * @return BulkAclEnvelope or null if not found or unparseable
      */
     fun getBulkAclEnvelope(lockMac: String): BulkAclEnvelope? {
         synchronized(prefsLock) {
@@ -1074,21 +1130,27 @@ internal class PhoneKeyManager constructor(
             
             try {
                 val envelopeJson = JSONObject(jsonStr)
-                
-                // Check if this is a bulk ACL (simplified format)
-                val isBulkAcl = envelopeJson.optBoolean("isBulkAcl", false)
-                if (!isBulkAcl) {
-                    // This is a full ACL, not bulk format
-                    return null
+                val storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
+                val storedElapsed = envelopeJson.optLong(
+                    KEY_ACL_STORED_ELAPSED_REALTIME_MS,
+                    AclElapsedTime.legacyAnchorFromWallClock(storedAt)
+                )
+
+                // Bulk ACLs keep issuedAt/expiresAt/lockMac at the top level; full ACLs nest them in "acl".
+                val fields = if (envelopeJson.optBoolean("isBulkAcl", false)) {
+                    envelopeJson
+                } else {
+                    envelopeJson.optJSONObject("acl") ?: return null
                 }
-                
+
                 return BulkAclEnvelope(
-                    lockMac = envelopeJson.getString("lockMac"),
+                    lockMac = fields.getString("lockMac"),
                     aclBinary = envelopeJson.getString("aclBinary"),
                     aclSignature = envelopeJson.getString("aclSignature"),
-                    issuedAt = envelopeJson.getLong("issuedAt"),
-                    expiresAt = envelopeJson.getLong("expiresAt"),
-                    storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
+                    issuedAt = fields.getLong("issuedAt"),
+                    expiresAt = fields.getLong("expiresAt"),
+                    storedAt = storedAt,
+                    storedElapsedRealtimeMs = storedElapsed
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "ION-2 - Failed to parse bulk ACL envelope: ${e.message}", e)
@@ -1126,7 +1188,7 @@ internal class PhoneKeyManager constructor(
      * 
      * Validation includes:
      * - ACL exists in cache
-     * - ACL has not expired (expiresAt > current time)
+     * - ACL has not expired (issuedAt-to-expiresAt window not elapsed since storage, monotonic clock)
      * - ACL has required UNLOCK permission (for full ACLs)
      *
      * @param lockMac MAC address of the lock
@@ -1134,67 +1196,65 @@ internal class PhoneKeyManager constructor(
      */
     fun hasCachedAcl(lockMac: String): Boolean {
         synchronized(prefsLock) {
-            val now = Instant.now().epochSecond
-            
-            // DIAGNOSTIC: Log that we're checking cache after reload
             Log.d(TAG, "ION-2 - Checking cached ACL for $lockMac after cache sync (thread=${Thread.currentThread().name})")
-            
-            // Try bulk ACL first (direct prefs access - no nested synchronized calls)
-            val bulkAclJsonStr = prefs.getString("acl_envelope_$lockMac", null)
-            if (bulkAclJsonStr != null) {
-                try {
-                    val envelopeJson = JSONObject(bulkAclJsonStr)
-                    val isBulkAcl = envelopeJson.optBoolean("isBulkAcl", false)
-                    
-                    if (isBulkAcl) {
-                        val expiresAt = envelopeJson.getLong("expiresAt")
-                        val isValid = expiresAt > now
-                        
-                        if (isValid) {
-                            val timeUntilExpiry = expiresAt - now
-                            Log.d(TAG, "ION-2 - ✅ Valid bulk ACL cached for lock $lockMac (expires in ${timeUntilExpiry}s)")
-                        } else {
-                            Log.d(TAG, "ION-2 - ⏰ Bulk ACL for lock $lockMac is EXPIRED (expiresAt=$expiresAt, now=$now)")
-                        }
-                        return isValid
-                    }
-                    
-                    // Full ACL format - check expiration and permissions
-                    val aclJson = envelopeJson.getJSONObject("acl")
-                    val expiresAt = aclJson.getLong("expiresAt")
-                    
-                    if (expiresAt <= now) {
-                        Log.d(TAG, "ION-2 - ⏰ Full ACL for lock $lockMac is EXPIRED (expiresAt=$expiresAt, now=$now)")
-                        return false
-                    }
-                    
-                    // Check for UNLOCK permission
-                    val permissionsArray = aclJson.getJSONArray("permissions")
-                    var hasUnlock = false
-                    for (i in 0 until permissionsArray.length()) {
-                        if (permissionsArray.getString(i).equals("unlock", ignoreCase = true)) {
-                            hasUnlock = true
-                            break
-                        }
-                    }
-                    
-                    if (hasUnlock) {
-                        val timeUntilExpiry = expiresAt - now
-                        Log.d(TAG, "ION-2 - ✅ Valid full ACL cached for lock $lockMac (expires in ${timeUntilExpiry}s)")
-                        return true
-                    } else {
-                        Log.w(TAG, "ION-2 - ❌ Full ACL for lock $lockMac missing UNLOCK permission")
-                        return false
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "ION-2 - Failed to parse cached ACL for $lockMac: ${e.message}", e)
+
+            val aclJsonStr = prefs.getString("acl_envelope_$lockMac", null)
+            if (aclJsonStr == null) {
+                Log.d(TAG, "ION-2 - 📭 No cached ACL found for lock $lockMac")
+                return false
+            }
+            try {
+                val envelopeJson = JSONObject(aclJsonStr)
+                if (!isAclJsonValid(lockMac, envelopeJson)) {
+                    Log.d(TAG, "ION-2 - ⏰ ACL for lock $lockMac is EXPIRED")
                     return false
                 }
+                if (envelopeJson.optBoolean("isBulkAcl", false)) {
+                    Log.d(TAG, "ION-2 - ✅ Valid bulk ACL cached for lock $lockMac")
+                    return true
+                }
+
+                // Full ACL format - also require the UNLOCK permission
+                val permissionsArray = envelopeJson.getJSONObject("acl").getJSONArray("permissions")
+                var hasUnlock = false
+                for (i in 0 until permissionsArray.length()) {
+                    if (permissionsArray.getString(i).equals("unlock", ignoreCase = true)) {
+                        hasUnlock = true
+                        break
+                    }
+                }
+                if (hasUnlock) {
+                    Log.d(TAG, "ION-2 - ✅ Valid full ACL cached for lock $lockMac")
+                } else {
+                    Log.w(TAG, "ION-2 - ❌ Full ACL for lock $lockMac missing UNLOCK permission")
+                }
+                return hasUnlock
+            } catch (e: Exception) {
+                Log.e(TAG, "ION-2 - Failed to parse cached ACL for $lockMac: ${e.message}", e)
+                return false
             }
-            
-            // No ACL found in cache
-            Log.d(TAG, "ION-2 - 📭 No cached ACL found for lock $lockMac")
-            return false
+        }
+    }
+
+    /**
+     * True while the ACL's validity window (expiresAt - issuedAt) has not elapsed since it was stored,
+     * measured on the monotonic clock.
+     */
+    fun isAclJsonValid(lockMac: String?, envelopeJson: JSONObject): Boolean {
+        return try {
+            // Bulk ACLs store issuedAt/expiresAt at the top level; full ACLs nest them inside "acl".
+            val aclFields = if (envelopeJson.has("issuedAt")) envelopeJson
+                            else envelopeJson.optJSONObject("acl") ?: return false
+            val aclValidDuration = aclFields.getLong("expiresAt") - aclFields.getLong("issuedAt")
+            val storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
+            val secondsElapsed = AclElapsedTime.secondsSinceStored(
+                envelopeJson.optLong(KEY_ACL_STORED_ELAPSED_REALTIME_MS, AclElapsedTime.legacyAnchorFromWallClock(storedAt)),
+                storedAt,
+            )
+            aclValidDuration > secondsElapsed
+        } catch (e: Exception) {
+            Log.e(TAG, "ION-2 - Failed to parse cached ACL for $lockMac: ${e.message}", e)
+            false
         }
     }
 
@@ -1229,11 +1289,16 @@ internal class PhoneKeyManager constructor(
                         permissions = setOf(AclPermission.unlock) // Assume unlock permission for bulk ACL
                     )
                     
+                    val storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
                     return AclEnvelope(
                         acl = acl,
                         aclSignature = envelopeJson.getString("aclSignature"),
                         aclBinary = envelopeJson.getString("aclBinary"),
-                        storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
+                        storedAt = storedAt,
+                        storedElapsedRealtimeMs = envelopeJson.optLong(
+                            KEY_ACL_STORED_ELAPSED_REALTIME_MS,
+                            AclElapsedTime.legacyAnchorFromWallClock(storedAt)
+                        )
                     )
                 }
                 
@@ -1261,11 +1326,16 @@ internal class PhoneKeyManager constructor(
                     permissions = permissions
                 )
 
+                val storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
                 return AclEnvelope(
                     acl = acl,
                     aclSignature = envelopeJson.getString("aclSignature"),
                     aclBinary = envelopeJson.getString("aclBinary"),
-                    storedAt = envelopeJson.optLong("storedAt", System.currentTimeMillis())
+                    storedAt = storedAt,
+                    storedElapsedRealtimeMs = envelopeJson.optLong(
+                        KEY_ACL_STORED_ELAPSED_REALTIME_MS,
+                        AclElapsedTime.legacyAnchorFromWallClock(storedAt)
+                    )
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "ION-2 - Failed to parse ACL envelope: ${e.message}", e)
@@ -1327,10 +1397,17 @@ internal class PhoneKeyManager constructor(
      * @return true if ACL is valid, false otherwise
      */
     fun isAclValid(acl: PhoneKeyAcl): Boolean {
-        // Check 1: Expiration
-        val now = System.currentTimeMillis() / 1000
-        if (acl.expiresAt <= now) {
-            Log.d(TAG, "ION-2 - ACL expired: expiresAt=${acl.expiresAt}, now=$now")
+        // Check 1: Expiration. Measured on the monotonic clock when the ACL is stored, so user clock changes
+        // cannot extend it; falls back to the wall clock only when no stored envelope exists to anchor against.
+        val secondsTilExpiration = acl.expiresAt - acl.issuedAt
+        val storedEnvelope = getAclEnvelope(acl.lockMac)
+        val expired = if (storedEnvelope != null) {
+            AclElapsedTime.secondsSinceStored(storedEnvelope.storedElapsedRealtimeMs, storedEnvelope.storedAt) >= secondsTilExpiration
+        } else {
+            acl.expiresAt <= System.currentTimeMillis() / 1000
+        }
+        if (expired) {
+            Log.d(TAG, "ION-2 - ACL expired: validFor=${secondsTilExpiration}s, expiresAt=${acl.expiresAt}")
             return false
         }
 

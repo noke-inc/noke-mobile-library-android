@@ -222,9 +222,17 @@ interface PhoneKeyCoreClient {
     suspend fun generateAcl(
         userId: Int,
         lockMac: String,
-        phoneKeyId: Int,
-        udid: String
+        phoneKeyId: Int
     ): Result<Unit>
+
+    // OPTIONAL: Same, with the deviceId the key was provisioned with (defaults to the overload above).
+    // PhoneKeyAccessService.generateAcl(..., udid) calls this one; override it if your storage is keyed by deviceId.
+    suspend fun generateAcl(
+        userId: Int,
+        lockMac: String,
+        phoneKeyId: Int,
+        deviceId: String
+    ): Result<Unit> = generateAcl(userId, lockMac, phoneKeyId)
 
     // REQUIRED: Generate bulk ACLs for all accessible locks
     suspend fun generateBulkAcls(
@@ -392,6 +400,12 @@ class MyPhoneKeyCoreClient(
     override suspend fun generateAcl(
         userId: Int,
         lockMac: String,
+        phoneKeyId: Int
+    ): Result<Unit> = generateAcl(userId, lockMac, phoneKeyId, PhoneKeyAccessService.getDeviceUdid(context))
+
+    override suspend fun generateAcl(
+        userId: Int,
+        lockMac: String,
         phoneKeyId: Int,
         udid: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
@@ -413,7 +427,8 @@ class MyPhoneKeyCoreClient(
 
     override suspend fun validateCurrentKey(userId: String, deviceId: String): String? {
         return runCatching {
-            getManager(userId, deviceId).getPublicKeyBase64()
+            // Non-generating lookup: returns null when no key exists (key creation belongs to initialize)
+            getManager(userId, deviceId).getExistingPublicKeyBase64()
         }.getOrNull()
     }
 }
@@ -964,7 +979,7 @@ class PhoneKeyAccessServiceTest {
             Result.success(PhoneKeyInfoResponse(keyId = 1, status = "success"))
         override suspend fun generateBulkAcls(phoneKeyId: Int, userId: String, deviceId: String) =
             Result.success(BulkAclResult(successCount = 5, totalCount = 5))
-        override suspend fun generateAcl(userId: Int, lockMac: String, phoneKeyId: Int, udid: String) =
+        override suspend fun generateAcl(userId: Int, lockMac: String, phoneKeyId: Int) =
             Result.success(Unit)
         override suspend fun validateCurrentKey(userId: String, deviceId: String) = "mockPublicKey"
     }

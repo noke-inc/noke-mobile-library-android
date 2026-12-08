@@ -1,5 +1,6 @@
 package com.noke.nokemobilelibrary.phonekey
 
+import com.noke.nokemobilelibrary.phonekey.internal.AclElapsedTime
 import com.noke.nokemobilelibrary.phonekey.models.BulkAclEnvelope
 
 /**
@@ -33,12 +34,16 @@ import com.noke.nokemobilelibrary.phonekey.models.BulkAclEnvelope
 /**
  * Check if ACL is currently valid (not expired).
  *
- * @return true if current time < expiresAt, false otherwise
+ * Validity is measured as (expiresAt - issuedAt) against the monotonic time elapsed since the ACL was
+ * stored, so changing the device clock has no effect.
+ *
+ * @return true if the ACL validity window has not yet elapsed, false otherwise
  */
 val BulkAclEnvelope.isValid: Boolean
     get() {
-        val now = System.currentTimeMillis() / 1000  // Convert to seconds
-        return now < expiresAt
+        val aclValidDuration = expiresAt - issuedAt
+        val secondsElapsed = AclElapsedTime.secondsSinceStored(storedElapsedRealtimeMs, storedAt)
+        return aclValidDuration > secondsElapsed
     }
 
 /**
@@ -56,8 +61,9 @@ val BulkAclEnvelope.isExpired: Boolean
  */
 val BulkAclEnvelope.timeUntilExpiration: Long
     get() {
-        val now = System.currentTimeMillis() / 1000  // Convert to seconds
-        val remainingSeconds = expiresAt - now
+        val aclValidDuration = expiresAt - issuedAt
+        val secondsElapsed = AclElapsedTime.secondsSinceStored(storedElapsedRealtimeMs, storedAt)
+        val remainingSeconds = aclValidDuration - secondsElapsed
         return if (remainingSeconds > 0) remainingSeconds * 1000 else 0
     }
 

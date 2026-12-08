@@ -537,11 +537,30 @@ public class NokeDevice {
     }
 
     /**
+     * Checks if this is an INFINITE lock (hardware version 3A).
+     */
+    public boolean isInfinite() {
+        return isInfiniteHardware(version);
+    }
+
+    /**
+     * Returns true for signing-based (ACL) devices: ION-2 (E5/5E) and INFINITE (3A).
+     * Both authenticate with a Phone Key ACL instead of the legacy session/encryption approach.
+     */
+    public boolean isSigningDevice() {
+        return isNokeIon2() || isInfinite();
+    }
+
+    static boolean isInfiniteHardware(String version) {
+        return version != null && version.length() >= 2 && "3A".equals(version.substring(0, 2));
+    }
+
+    /**
      * Returns the encryption type used by this device.
-     * ION-2 locks (hardware E5/5E) use ECDSA signing; all others use symmetric encryption.
+     * ION-2 (E5/5E) and INFINITE (3A) locks use ECDSA signing; all others use symmetric encryption.
      */
     public NokeEncryptionType getEncryptionType() {
-        return (getHardwareVersion().contains("E5") || getHardwareVersion().contains("5E"))
+        return isSigningDevice()
                 ? NokeEncryptionType.SIGNING
                 : NokeEncryptionType.ENCRYPTION;
     }
